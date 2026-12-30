@@ -6,7 +6,7 @@
 --do picks what to measure:
   pages    one head at a time: pages read before each test passes
   grouped  the same, with pages made of similar keys instead of neighbours
-  shared   (with pages) the pages read by at least one of the heads that share the same keys and values
+  shared   (with pages) the pages opened by the heads that share the same keys and values: each picking alone, or together
   layer    all heads of a layer together
   storage  every page read, but kept in 3, 4, 6 or 8 bits: the real error, and whether 10% could still be promised
   sample   no guarantee: read a few tokens drawn by a cheap guess of their scores, and see how often that misses 10%
@@ -81,10 +81,11 @@ def summaries(k, v, slow):
 
 def eight_bits(k):
     """An 8-bit copy of every key: 256 even steps between the lowest and highest value of each dimension within the page.
-    Returns the copy and half a step, the most that any dimension can be off."""
+    Returns the copy and the most that any dimension is off: half a step, or a little more where rounding adds to it."""
     lo, hi = k.amin(-2, keepdim=True), k.amax(-2, keepdim=True)
     step = (hi - lo) / 255
-    return lo + ((k - lo) / step.clamp(min=1e-30)).round() * step, step.squeeze(-2) / 2
+    copy = lo + ((k - lo) / step.clamp(min=1e-30)).round() * step
+    return copy, torch.maximum(step.squeeze(-2) / 2, (k - copy).abs().amax(-2))
 
 
 def from_eight_bits(a, rad, spread, far_value):
@@ -98,6 +99,7 @@ def from_eight_bits(a, rad, spread, far_value):
     even = 1 / a.shape[-1]  # the distances from the mean sum to 0, so an even share of each token cancels
     by_spread = ((p - even).norm(dim=-1) + grow * p.norm(dim=-1)) * spread
     by_far = torch.minimum((p - even).abs().sum(-1), (p - p.median(-1, keepdim=True).values).abs().sum(-1)) + moved
+    by_spread = by_spread.nan_to_num(nan=torch.inf)  # equal values and a huge `rad`: infinity times 0
     return (S - rad).exp(), (S + rad).exp(), torch.minimum(torch.minimum(by_spread, by_far * far_value), far_value)
 
 
@@ -106,6 +108,20 @@ def holds_average(a, v, centre, radius):
     page's weight can be as low as 1e-162, and squaring that to get a length loses most of its digits."""
     average = torch.einsum('pb,pbd->pd', a.softmax(-1), v)
     return bool(((average - centre).norm(dim=-1) <= radius * (1 + 1e-4) + 1e-9).all())
+
+
+def together(passes, opened, need):
+    """Heads that share pages can use what the others opened. From the pages they opened between them, try to close blocks of
+    those needed least, in ever smaller blocks, as long as every head still passes. `passes` takes the pages that are open."""
+    open_, order = opened.clone(), need.masked_fill(~opened, torch.inf).argsort()[:int(opened.sum())]
+    for blocks in (2, 4, 8, 16, 32, 64):
+        for ix in order.chunk(blocks):
+            if bool(open_[ix].any()):
+                fewer = open_.clone()
+                fewer[ix] = False
+                if passes(fewer):
+                    open_ = fewer
+    return open_
 
 
 def slow_dimensions(inv_freq, B):
@@ -156,7 +172,8 @@ def pages(res, inv_freq, B, start, window, rows, meta, grouped=False):
                 k8, half = eight_bits(k[far].view(P, B, d))
                 mean = vp.double().mean(1)
                 off = (vp.double() - mean[:, None]).norm(dim=2)
-                used = {}  # the pages that at least one of the heads sharing these keys and values has to read
+                used = {}  # the pages that at least one of the heads sharing these keys and values opens
+                sharing = [[] for _ in range(m)]  # for each query, what those heads know from the 8-bit keys
             for j in range(m):
                 q, n = Q[h, j], first + j + 1
                 a = k[:n] @ q
@@ -221,9 +238,23 @@ def pages(res, inv_freq, B, start, window, rows, meta, grouped=False):
                         lambda i: i >= P or ask(counterexample_any_answer, i) is None, P)
                     for test in (': shares test', ': no counterexample, any answer'):
                         use(name + test, order[:row[name + test]])
+                    if name == '8-bit keys':
+                        sharing[j].append((ZA, NA, Zb, Nb, lo, hi, cn, rn, hi * ((cn - y).norm(dim=1) + rn) / (Z * y.norm())))
                 rows.append(row)
             if not grouped and h % (H // G) == H // G - 1:
                 for j in range(m):
+                    def all_pass(open_):
+                        shut = ~open_
+                        for ZA, NA, Zb, Nb, lo, hi, cn, rn, _ in sharing[j]:
+                            za, na = ZA + Zb[open_].sum(), NA + Nb[open_].sum(0)
+                            if not shares_test(na / za, lo[shut] / za, hi[shut] / za, cn[shut], rn[shut]):
+                                return False
+                        return True
+
+                    opened = used[j, '8-bit keys: shares test']
+                    assert all_pass(opened)
+                    used[j, '8-bit keys, picked together: shares test'] = together(
+                        all_pass, opened, torch.stack([x[-1] for x in sharing[j]]).amax(0))
                     rows.append(dict(meta, kind='shared', B=B, layer=l, group=kv, query=j, pages=P,
                                      **{name: int(ix.sum()) for (i, name), ix in used.items() if i == j}))
 
@@ -245,7 +276,7 @@ def layer(res, inv_freq, B, start, window, rows, meta):
         mean = vp.mean(2)
         off = (vp - mean[:, :, None]).norm(dim=3)
         mean, spread, far_value = mean[own], off.norm(dim=2)[own], off.amax(2)[own]
-        del vp, off
+        del off
         W = W.double().view(-1, H, d).transpose(0, 1)  # heads, out, d
         size = torch.stack([torch.linalg.matrix_norm(w, 2) for w in W])
         for j in range(m):
@@ -271,6 +302,8 @@ def layer(res, inv_freq, B, start, window, rows, meta):
             lo, hi, near_mean = from_eight_bits(a8.double(), torch.einsum('hpd,hd->hp', half[own], q.abs()).double(), spread, far_value)
             weight['8-bit keys'] = (lo, hi)
             ball = {'8-bit keys': (torch.where((near_mean < r)[..., None], mean, c), torch.minimum(near_mean, r))}
+            assert bool((lo <= Zb * (1 + 1e-4)).all() and (hi >= Zb * (1 - 1e-4)).all())
+            assert all(holds_average(ap[h], vp[own[h]], ball['8-bit keys'][0][h], ball['8-bit keys'][1][h]) for h in range(H))
 
             def read(order, i):
                 za, na = ZA + Zb[:, order[:i]].sum(1), NA + Nb[:, order[:i]].sum(1)

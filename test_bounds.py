@@ -158,6 +158,26 @@ class EightBits(unittest.TestCase):
             short[7] *= .999
             self.assertFalse(holds_average(a, v, centre, short))
 
+    def test_rounding_and_huge_errors(self):
+        from check import eight_bits, from_eight_bits
+        k = 1000 + 1e-3 * torch.randn(50, 8, 16, generator=torch.Generator().manual_seed(4))  # 32 bits, large and close together
+        copy, off = eight_bits(k)
+        self.assertTrue(bool(((k - copy).abs() <= off[:, None]).all()))
+        for rad in (1.0, 360.0, 800.0):  # a page whose values are all equal has no doubt about its average
+            r = from_eight_bits(torch.zeros(1, 8), torch.tensor([rad]), torch.zeros(1), torch.zeros(1))[2]
+            self.assertEqual(float(r), 0)
+
+    def test_closing_pages_together(self):
+        from check import together
+        need = torch.rand(100, generator=torch.Generator().manual_seed(5))
+        opened = need > .3
+        for passes in (lambda o: True, lambda o: bool(o[need > .8].all()), lambda o: int(o.sum()) >= 40, lambda o: bool(o[opened].all())):
+            left = together(passes, opened, need)
+            self.assertTrue(passes(left) and not bool((left & ~opened).any()))
+        self.assertEqual(int(together(lambda o: True, opened, need).sum()), 0)
+        self.assertLessEqual(int(together(lambda o: bool(o[need > .8].all()), opened, need).sum()), int((need > .8).sum()) + 2)
+        self.assertTrue(torch.equal(together(lambda o: bool(o[opened].all()), opened, need), opened))
+
 
 if __name__ == '__main__':
     unittest.main()
