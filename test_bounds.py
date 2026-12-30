@@ -111,5 +111,40 @@ class Bounds(unittest.TestCase):
                 self.assertEqual(bounds.fewest(lambda i: i >= k, P), k)
 
 
+class EightBits(unittest.TestCase):
+    def test_the_true_weight_and_average_stay_inside(self):
+        from check import eight_bits, from_eight_bits
+        gen = torch.Generator().manual_seed(2)
+        tight = 0
+        for i in range(300):
+            f = lambda *s: torch.randn(*s, generator=gen, dtype=torch.float64)
+            k, v, q = f(5, 16, 8) * f(1, 1, 8).exp(), f(5, 16, 3) + 3 * f(5, 1, 3), 10 ** (i % 4 - 1) * f(8)
+            k8, half = eight_bits(k)
+            self.assertTrue(bool(((k8 - k).abs() <= half[:, None] * (1 + 1e-9) + 1e-12).all()))
+            mean = v.mean(1)
+            off = (v - mean[:, None]).norm(dim=2)
+            top = (k8 @ q).max()  # as in check.py, scores are counted from the highest one
+            lo, hi, r = from_eight_bits(k8 @ q - top, half @ q.abs(), off.norm(dim=1), off.amax(1))
+            self.assertTrue(bool(torch.isfinite(torch.stack([lo, hi, r])).all()))
+            for true in (k, k8 + half[:, None] * q.sign(), k8 - half[:, None] * q.sign(),
+                         k8 + half[:, None] * q.sign() * (f(5, 16, 1) > 0).double().mul(2).sub(1)):  # any keys with this copy
+                S = (true @ q - top).exp().sum(1)
+                far = (((true @ q).softmax(1)[..., None] * v).sum(1) - mean).norm(dim=1)
+                self.assertTrue(bool((lo <= S * (1 + 1e-9)).all() and (S <= hi * (1 + 1e-9)).all()))
+                self.assertTrue(bool((far <= r + 1e-9).all()))
+            tight += int((r < off.amax(1)).sum())
+        self.assertGreater(tight, 300)
+
+    def test_the_worst_keys_come_close_to_the_bound(self):
+        from check import from_eight_bits
+        v = torch.tensor([1.0, -1.0] * 8, dtype=torch.float64)  # equal scores in the copy, errors that all favour one side
+        for rad in (.01, .1, .3, 1.0):
+            rad = torch.tensor([rad], dtype=torch.float64)
+            _, _, r = from_eight_bits(torch.zeros(1, 16, dtype=torch.float64), rad, torch.tensor([4.0]), torch.tensor([1.0]))
+            far = float((v * rad).softmax(0) @ v)
+            self.assertLessEqual(far, float(r))
+            self.assertGreater(far, .8 * float(r))
+
+
 if __name__ == '__main__':
     unittest.main()
