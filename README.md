@@ -16,14 +16,31 @@ Qwen2.5-7B-Instruct, 131,072 tokens, two documents. Share of the old pages a typ
 |---|---:|---:|
 | Really needed: best pages first, true error known | 0.4% / 0.2% | 1.1% / 0.6% |
 | **With the page summaries, any test in our page order** | **94% / 91%** | **100% / 100%** |
+| With an 8-bit copy of every key ([below](#8-bit-keys)), any test in our page order | 3% / 2% | 8% / 4% |
 | If you knew each page's exact highest and lowest score | 9% / 6% | 30% / 24% |
 | If you knew each page's exact weight | 3% / 2% | 7% / 4% |
 
-So for one head the condition is not the obstacle, the summaries are. The box and the norm bound are so loose that almost any skipped page could hold a very high score. The last two rows show how much room a tighter summary has, though both use the page's true scores, and we don't know a stored summary that gets close.
+So for one head the condition is not the obstacle, the summaries are. The box and the norm bound are so loose that almost any skipped page could hold a very high score. The last two rows show how much room a tighter summary has, though both use the page's true scores. An 8-bit copy of every key gets about as low as the last row without them.
 
 "Any test" means this: with fewer pages read, in our order, `bounds.py` finds two answers that both fit the summaries and are too far apart for any single answer to be within 10% of both. No cleverer test on the same pages and summaries can get around that. Another order might need fewer pages: ours is worked out from the true answer, but not proven best. The older, cheaper test (each skipped page takes a share of the slack) needs about the same: 95% / 93% with pages of 8.
 
 Not every head is this hard. The mean is 78% / 77% with pages of 8, and about 18% of cases pass with under half the pages read, most of them in the first and last layers. For all 28 heads of a layer together, every case needed all the pages (40 cases per document, pages of 64), and tighter summaries would help less: 91% / 87% with exact highest and lowest scores, 61% / 55% with exact page weights.
+
+## 8-bit keys
+
+After we published the rows above, @cloudseedingtec pointed us to their [Project Lantern](https://github.com/cloudseedingtechnologies-ux/project-lantern), which fixes most of it. It keeps an 8-bit copy of every old token's key, reads all the copies for every query, and only then decides which pages to open. [Penumbra](https://arxiv.org/abs/2612.23910) had published the idea of bounding what you skip from a cheap copy of every key, with 4 bits and a guarantee on the attention weight instead of the answer.
+
+We tried our own version of it (`from_eight_bits` in `check.py`) on the same model, documents and heads. The copy gives every score to within a small known error, which bounds each page's weight and its average value. Median share of the old pages read, first document / second document, by the cheaper test, which only says yes when it is safe:
+
+| | Pages of 8 | Pages of 64 | Pages of 128 |
+|---|---:|---:|---:|
+| One head | 5% / 3% | 11% / 6% | 13% / 8% |
+| At least one of the 7 heads that share the same keys and values | 23% / 21% | 38% / 31% | 44% / 32% |
+| Bytes read for those 7 heads, copies included, against plain attention | 74% / 72% | 67% / 59% | 70% / 59% |
+
+For one head this works: it reads a small part of its old pages and can prove the 10%. But seven heads share each key and value here, and they need different pages, so most of the saving goes when any one of them can make you open a page. The copies cost something too: reading them for every query is a quarter of plain attention's bytes before any page is opened, and they take memory on top of the full cache. Pages of 8 open the fewest tokens but need more bytes, because what is kept per page adds up.
+
+The bytes are worked out from the counts (`bytes_read` in `table.py`), not measured on a GPU, and in 14% to 26% of cases a group would read more than plain attention does, mostly in the last layer. A sharper test would help a little: with pages of 64, none in our page order could bring the group's pages below 33% / 27%. For all 28 heads of a layer together it could not go below 63% / 57%.
 
 ## Sampling instead
 
@@ -59,7 +76,8 @@ The full run needs a 48 GB GPU:
 ```bash
 python3 check.py --text texts/a.txt --tokens 131072 --page 8 --out a8.jsonl
 python3 check.py --text texts/a.txt --tokens 131072 --page 64 --do pages,grouped,layer,storage,sample --out a64.jsonl
-python3 table.py a8.jsonl a64.jsonl
+python3 check.py --text texts/a.txt --tokens 131072 --page 128 --do pages,layer --out a128.jsonl
+python3 table.py a8.jsonl a64.jsonl a128.jsonl
 ```
 
 `python3 table.py results/*.gz` prints the tables above from our saved rows. The remarks about single layers and heads come from the same rows, grouped by `layer` and `head`.
@@ -71,6 +89,6 @@ python3 table.py a8.jsonl a64.jsonl
 | `sketch.py` | The 9-byte index, from [our VerKV fork](https://github.com/StartupBros-com/verifiedKV/tree/coded-sketch/experiments/coded_sketch) |
 | `results/` | Every row behind the tables, plus storage in 3 to 8 bits and pages grouped by similar keys |
 
-**Have a tighter summary?** Add it to `score` in `pages()` in `check.py` as a lowest and highest score per page, minus `base` like the others. If the count drops, open a pull request and we'll add it to the table.
+**Have a tighter summary?** Add it to `score` in `pages()` in `check.py` as a lowest and highest score per page, minus `base` like the others, or to `weight` as a lowest and highest page weight. If the count drops, open a pull request and we'll add it to the table.
 
 MIT licence. The reports are US government works.
