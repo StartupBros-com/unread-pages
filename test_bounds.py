@@ -145,6 +145,19 @@ class EightBits(unittest.TestCase):
             self.assertLessEqual(far, float(r))
             self.assertGreater(far, .8 * float(r))
 
+    def test_the_check_survives_pages_with_almost_no_weight(self):
+        from check import holds_average
+        gen = torch.Generator().manual_seed(3)
+        v = torch.randn(400, 8, 128, generator=gen, dtype=torch.float64) * 2
+        for low in (0, -380, -1100):  # a real layer has both kinds: weights whose square has no digits left, and weights that round to 0
+            a = low + 3 * torch.randn(400, 8, generator=gen, dtype=torch.float64)
+            centre = v.mean(1)
+            distance = ((a.softmax(1)[..., None] * v).sum(1) - centre).norm(dim=1)
+            self.assertTrue(holds_average(a, v, centre, distance))
+            short = distance.clone()
+            short[7] *= .999
+            self.assertFalse(holds_average(a, v, centre, short))
+
 
 if __name__ == '__main__':
     unittest.main()

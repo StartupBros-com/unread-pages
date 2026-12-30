@@ -75,9 +75,8 @@ def small_ball(v, steps=100):
 def summaries(k, v, slow):
     """What is kept of each page: a box around its keys, a norm for the fast dimensions, a ball around its values."""
     lo, hi = k.amin(-2), k.amax(-2)
-    c = small_ball(v)[0].double()
-    r = (v.double() - c.unsqueeze(-2)).norm(dim=-1).amax(-1)
-    return (lo + hi) / 2, (hi - lo) / 2, k[..., ~slow].norm(dim=-1).amax(-1), c, r
+    c, r = small_ball(v)
+    return (lo + hi) / 2, (hi - lo) / 2, k[..., ~slow].norm(dim=-1).amax(-1), c.double(), r.double()
 
 
 def eight_bits(k):
@@ -100,6 +99,13 @@ def from_eight_bits(a, rad, spread, far_value):
     by_spread = ((p - even).norm(dim=-1) + grow * p.norm(dim=-1)) * spread
     by_far = torch.minimum((p - even).abs().sum(-1), (p - p.median(-1, keepdim=True).values).abs().sum(-1)) + moved
     return (S - rad).exp(), (S + rad).exp(), torch.minimum(torch.minimum(by_spread, by_far * far_value), far_value)
+
+
+def holds_average(a, v, centre, radius):
+    """Is every page's average value, weighted by its true scores `a`, inside its ball? Shares are used, not raw weights: a
+    page's weight can be as low as 1e-162, and squaring that to get a length loses most of its digits."""
+    average = torch.einsum('pb,pbd->pd', a.softmax(-1), v)
+    return bool(((average - centre).norm(dim=-1) <= radius * (1 + 1e-4) + 1e-9).all())
 
 
 def slow_dimensions(inv_freq, B):
@@ -179,7 +185,7 @@ def pages(res, inv_freq, B, start, window, rows, meta, grouped=False):
                 tighter = near_mean < r
                 ball = {'8-bit keys': (torch.where(tighter[:, None], mean, c), torch.where(tighter, near_mean, r))}
                 assert bool((lo <= Zb * (1 + 1e-4)).all() and (hi >= Zb * (1 - 1e-4)).all())
-                assert bool(((Nb - Zb[:, None] * ball['8-bit keys'][0]).norm(dim=1) <= Zb * ball['8-bit keys'][1] * (1 + 1e-4) + 1e-9 * Zb).all())
+                assert holds_average(ap, vp.double(), *ball['8-bit keys'])
                 row = dict(meta, kind='grouped' if grouped else 'pages', B=B, layer=l, head=h, query=j, pages=P,
                            far_weight=float(Zb.sum() / Z), error_if_unread=float((NA / ZA - y).norm() / y.norm()))
 
