@@ -1,0 +1,4 @@
+
+
+Question: What was the airplane's approximate airspeed when the PF called for the landing gear to be extended?
+Answer: At 1124:51, when the airplane was about 8.5 nm from the runway, descending through about 3,500 ft msl at an airspeed of about 188 knots and a descent rate of about 1,000 fpm, the PF called for the landing gear to be extended.
