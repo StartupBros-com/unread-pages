@@ -16,11 +16,11 @@ Qwen2.5-7B-Instruct, 131,072 tokens, two documents. Share of the old pages a typ
 |---|---:|---:|
 | Really needed: best pages first, true error known | 0.4% / 0.2% | 1.1% / 0.6% |
 | **With the page summaries, any test in our page order** | **94% / 91%** | **100% / 100%** |
-| With an 8-bit copy of every key ([below](#8-bit-keys)), any test in our page order | 3% / 2% | 8% / 4% |
+| With an 8-bit copy of every key ([below](#8-bit-keys)), by the cheaper test | 4% / 3% | 11% / 6% |
 | If you knew each page's exact highest and lowest score | 9% / 6% | 30% / 24% |
 | If you knew each page's exact weight | 3% / 2% | 7% / 4% |
 
-So for one head the condition is not the obstacle, the summaries are. The box and the norm bound are so loose that almost any skipped page could hold a very high score. The last two rows show how much room a tighter summary has, though both use the page's true scores. An 8-bit copy of every key gets about as low as the last row without them.
+So for one head the condition is not the obstacle, the summaries are. The box and the norm bound are so loose that almost any skipped page could hold a very high score. The last two rows show how much room a tighter summary has, though both use the page's true scores. An 8-bit copy of every key does not, and by the same cheaper test it does about as well as exact page weights would (5% / 3% and 10% / 5%).
 
 "Any test" means this: with fewer pages read, in our order, `bounds.py` finds two answers that both fit the summaries and are too far apart for any single answer to be within 10% of both. No cleverer test on the same pages and summaries can get around that. Another order might need fewer pages: ours is worked out from the true answer, but not proven best. The older, cheaper test (each skipped page takes a share of the slack) needs about the same: 95% / 93% with pages of 8.
 
@@ -34,13 +34,16 @@ We tried our own version of it (`from_eight_bits` in `check.py`) on the same mod
 
 | | Pages of 8 | Pages of 64 | Pages of 128 |
 |---|---:|---:|---:|
-| One head | 5% / 3% | 11% / 6% | 13% / 8% |
-| At least one of the 7 heads that share the same keys and values | 23% / 21% | 38% / 31% | 44% / 32% |
-| Bytes read for those 7 heads, copies included, against plain attention | 74% / 72% | 67% / 59% | 70% / 59% |
+| One head | 4% / 3% | 11% / 6% | 13% / 8% |
+| The 7 heads that share the same keys and values, each picking its own pages | 23% / 21% | 38% / 31% | 43% / 32% |
+| The same 7 heads, picking together | 22% / 21% | 35% / 29% | 41% / 32% |
+| Bytes read for those 7, picking together, copies included, against plain attention | 72% / 71% | 64% / 58% | 68% / 59% |
 
-For one head this works: it reads a small part of its old pages and can prove the 10%. But seven heads share each key and value here, and they need different pages, so most of the saving goes when any one of them can make you open a page. The copies cost something too: reading them for every query is a quarter of plain attention's bytes before any page is opened, and they take memory on top of the full cache. Pages of 8 open the fewest tokens but need more bytes, because what is kept per page adds up.
+For one head this works: it reads a small part of its old pages and can prove the 10%. But seven heads share each key and value here, and a page can only stay closed if all seven can do without it, so most of the saving goes. Picking together means they count what the others opened, and close every block of pages all seven can still pass without. It helps a little. We don't know the smallest set that would do.
 
-The bytes are worked out from the counts (`bytes_read` in `table.py`), not measured on a GPU, and in 14% to 26% of cases a group would read more than plain attention does, mostly in the last layer. A sharper test would help a little: with pages of 64, none in our page order could bring the group's pages below 33% / 27%. For all 28 heads of a layer together it could not go below 63% / 57%.
+The copies cost something too: reading them for every query is a quarter of plain attention's bytes before any page is opened, and they take memory on top of the full cache. Pages of 8 open the fewest tokens but need more bytes, because what is kept per page adds up. The bytes are worked out from the counts (`bytes_read` in `table.py`), not measured on a GPU. In 3% to 21% of cases the group would read more than plain attention does, mostly in the last layer.
+
+For all 28 heads of a layer together we only have the search for a counterexample: with pages of 64 it still finds one until 63% / 57% of the pages are read. It knows each page's range of weights and one ball around its average value, so a test that gets more out of the copies might need fewer.
 
 ## Sampling instead
 
@@ -55,9 +58,9 @@ This is an estimate with a measured error rate, not a guarantee, and some heads 
 
 ## What to keep in mind
 
-- One model, two documents (public NTSB accident reports, back to back), 5 of the 28 layers, all 28 heads, the last 8 tokens. That is 1,120 cases per document, and they are not independent.
+- One model, two documents (public NTSB accident reports, back to back), 5 of the 28 layers, all 28 heads, the last 8 tokens. That is 1,120 cases per document (160 for groups of 7 heads, 40 for whole layers), and they are not independent.
 - The first 64 and the latest 1,024 tokens are always read, and are not in the counts.
-- The method gets the benefit of the doubt: exact numbers instead of rounded ones, and a page order worked out from the true answer.
+- The method gets the benefit of the doubt: exact numbers instead of rounded ones, and a page order worked out from the true answer. That goes for the 8-bit keys and the bytes as well.
 - Errors are per head (or per layer). We did not check whether the model's final answers change, and we measured no speed.
 - [project-89/coherence-llm](https://github.com/project-89/coherence-llm), part of the same exchange, published a probe of these bounds a few hours before our runs, on Qwen2.5-1.5B at 4K and 16K tokens. With 8 pages of 32 opened, no layer passed 10% there either.
 
