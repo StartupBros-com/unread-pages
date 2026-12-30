@@ -13,6 +13,15 @@ def pct(x):
     return '%5.1f%%' % (100 * x)
 
 
+def bytes_read(r, column):
+    """Bytes read with 8-bit keys, over the bytes of reading every key and value in 16 bits. Worked out, not measured. Counted:
+    the tokens that are always read, the pages that are not skipped, and for every old token the 8-bit copy of its key. Each page
+    also has a lowest value and a step per dimension, two centres for its values (all 16 bits) and four single numbers."""
+    B, far = r['page'], r['pages'] * r['page']
+    copy = 1 / 4 + (2 + 1 / 32) / B  # of a token's 512 bytes: 128 numbers of 16 bits for its key, as many for its value
+    return (r['tokens'] - far + r[column] * B + far * copy) / r['tokens']
+
+
 def main(paths):
     rows = load(paths)
     key = lambda r: (r['kind'], r['model'], r['tokens'], r['text'], r['page'], r.get('bits') or 0, r.get('guess') or '')
@@ -39,6 +48,10 @@ def main(paths):
             for c in [c for c in g[0] if c == 'best first, true error known' or ': ' in c]:
                 s = [r[c] / r['pages'] for r in g]
                 print('  %-62s read: median %s, mean %s | under half %s' % (c, pct(median(s)), pct(mean(s)), share(lambda r: r[c] <= .5 * r['pages'])))
+                if kind in ('shared', 'layer') and c.startswith('8-bit keys'):
+                    by = [bytes_read(r, c) for r in g]
+                    print('  %-62s bytes: median %s, mean %s | more than plain attention %s' % (
+                        '  against plain attention', pct(median(by)), pct(mean(by)), pct(mean(x > 1 for x in by))))
 
 
 if __name__ == '__main__':
