@@ -39,11 +39,11 @@ We tried our own version of it (`from_eight_bits` in `check.py`) on the same mod
 | The same 7 heads, picking together | 22% / 21% | 35% / 29% | 41% / 32% |
 | Bytes read for those 7, picking together, copies included, against plain attention | 72% / 71% | 64% / 58% | 68% / 59% |
 
-For one head this works: it reads a small part of its old pages and can prove the 10%. But seven heads share each key and value here, and a page can only stay closed if all seven can do without it, so most of the saving goes. Picking together means they count what the others opened, and close every block of pages all seven can still pass without. It helps a little. We don't know the smallest set that would do.
+For one head this works: it reads a small part of its old pages and can prove the 10%. But seven heads share each key and value here, and a page can only stay closed if all seven can do without it, so the group opens several times as many pages as one head. Picking together starts from what the seven picked alone and tries once to close blocks of pages, least needed first, keeping a block closed only if all seven still pass. It helps a little. We don't know the smallest set that would do.
 
-The copies cost something too: reading them for every query is a quarter of plain attention's bytes before any page is opened, and they take memory on top of the full cache. Pages of 8 open the fewest tokens but need more bytes, because what is kept per page adds up. The bytes are worked out from the counts (`bytes_read` in `table.py`), not measured on a GPU. In 3% to 21% of cases the group would read more than plain attention does, mostly in the last layer.
+The copies cost something too: reading them for every query is a quarter of plain attention's bytes before any page is opened, and they take memory on top of the full cache. Pages of 8 open the fewest tokens but need more bytes, because what is kept per page adds up. The bytes are worked out from the counts (`bytes_read` in `table.py`), not measured on a GPU, and they are for a reader that knew which pages to open: finding the set by closing pages again would mean having read them. In 3% to 21% of cases the group would read more than plain attention does, mostly in the first and last layers.
 
-For all 28 heads of a layer together we only have the search for a counterexample: with pages of 64 it still finds one until 63% / 57% of the pages are read. It knows each page's range of weights and one ball around its average value, so a test that gets more out of the copies might need fewer.
+For all 28 heads of a layer together we only have the search for a counterexample. In a typical case, with pages of 64 in our page order, it still finds one until 63% / 57% of the pages are read. It knows each page's range of weights and one ball around its average value, so a test that gets more out of the copies might need fewer.
 
 ## Sampling instead
 
